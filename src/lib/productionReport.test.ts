@@ -22,9 +22,23 @@ describe('production report', () => {
     ];
     const report = buildProductionReport(rows, [client], [editor], financialCycleRange('2026-09', 1), filters);
     expect(report.total).toBe(2);
-    expect(report.byClient).toEqual([{ clientId: client.id, clientName: client.name, count: 2 }]);
+    expect(report.byClient).toEqual([{ clientId: client.id, clientName: client.name, count: 2, shortCount: 0 }]);
+    expect(report.shortCount).toBe(0);
     expect(report.rows[0].taskId).toBe('b');
     expect(report.rows[0].archived).toBe(true);
+  });
+
+  it('counts shorts separately within the total', () => {
+    const rows = [
+      task('a', '2026-09-03T15:00:00Z'),
+      task('b', '2026-09-04T15:00:00Z', { content_type: 'short' }),
+      task('c', '2026-09-05T15:00:00Z', { content_type: 'short' }),
+    ];
+    const report = buildProductionReport(rows, [client], [editor], financialCycleRange('2026-09', 1), filters);
+    expect(report.total).toBe(3);
+    expect(report.shortCount).toBe(2);
+    expect(report.byClient[0]).toMatchObject({ count: 3, shortCount: 2 });
+    expect(report.rows.map((row) => row.contentType)).toEqual(['short', 'short', 'video']);
   });
 
   it('uses the configured cycle and limits editors to their own assigned tasks', () => {

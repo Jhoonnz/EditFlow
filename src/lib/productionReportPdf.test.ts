@@ -11,10 +11,11 @@ const report: EditFlowProductionReport = {
   editorFilter: 'Todos os responsáveis',
   searchFilter: '',
   total: 1,
+  shortCount: 0,
   clientCount: 1,
   editorCount: 1,
-  byClient: [{ name: 'Canal A', count: 1 }],
-  rows: [{ title: 'Vídeo A', client: 'Canal A', editor: 'Ana', completedAt: '28/09/2026', archived: false }],
+  byClient: [{ name: 'Canal A', count: 1, shortCount: 0 }],
+  rows: [{ title: 'Vídeo A', client: 'Canal A', editor: 'Ana', completedAt: '28/09/2026', archived: false, short: false }],
 };
 
 describe('production report PDF', () => {
@@ -27,6 +28,22 @@ describe('production report PDF', () => {
     expect(isProductionReport({ ...report, periodKind: 'week', periodKey: '2026-09' })).toBe(false);
     expect(isProductionReport({ ...report, total: 2 })).toBe(false);
     expect(isProductionReport({ ...report, periodKey: '../other' })).toBe(false);
+    expect(isProductionReport({ ...report, shortCount: 1 })).toBe(false);
+  });
+
+  it('separates videos and shorts in the printable report', () => {
+    const withShort: EditFlowProductionReport = {
+      ...report,
+      total: 2,
+      shortCount: 1,
+      byClient: [{ name: 'Canal A', count: 2, shortCount: 1 }],
+      rows: [...report.rows, { title: 'Short A', client: 'Canal A', editor: 'Ana', completedAt: '28/09/2026', archived: false, short: true }],
+    };
+    expect(isProductionReport(withShort)).toBe(true);
+    expect(isProductionReport({ ...withShort, byClient: [{ name: 'Canal A', count: 2, shortCount: 0 }] })).toBe(false);
+    const html = productionReportHtml(withShort);
+    expect(html).toContain('<span>Shorts concluídos</span><strong>1</strong>');
+    expect(html).toContain('1 vídeo · 1 short');
   });
 
   it('escapes user-generated content in the printable document', () => {

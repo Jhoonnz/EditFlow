@@ -1,4 +1,4 @@
-import type { Client, Task, WorkspaceMember } from '../features/workspace/types';
+import type { Client, Task, TaskContentType, WorkspaceMember } from '../features/workspace/types';
 import { isDateInRange, type FinancialCycleRange } from './financialCycle';
 
 export type ProductionReportFilters = {
@@ -12,6 +12,7 @@ export type ProductionReportFilters = {
 export type ProductionReportRow = {
   taskId: string;
   title: string;
+  contentType: TaskContentType;
   clientId: string | null;
   clientName: string;
   editorId: string | null;
@@ -55,6 +56,7 @@ export function buildProductionReport(
     .map((task) => ({
       taskId: task.id,
       title: task.title,
+      contentType: (task.content_type === 'short' ? 'short' : 'video') as TaskContentType,
       clientId: task.client_id,
       clientName: task.client_id ? clientNames.get(task.client_id) ?? 'Cliente removido' : 'Sem cliente',
       editorId: task.assignee_id,
@@ -67,17 +69,19 @@ export function buildProductionReport(
 
   const byClient = [...rows.reduce((grouped, row) => {
     const key = row.clientId ?? 'none';
-    const current = grouped.get(key) ?? { clientId: row.clientId, clientName: row.clientName, count: 0 };
+    const current = grouped.get(key) ?? { clientId: row.clientId, clientName: row.clientName, count: 0, shortCount: 0 };
     current.count += 1;
+    if (row.contentType === 'short') current.shortCount += 1;
     grouped.set(key, current);
     return grouped;
-  }, new Map<string, { clientId: string | null; clientName: string; count: number }>()).values()]
+  }, new Map<string, { clientId: string | null; clientName: string; count: number; shortCount: number }>()).values()]
     .sort((left, right) => right.count - left.count || left.clientName.localeCompare(right.clientName, 'pt-BR'));
 
   return {
     rows,
     byClient,
     total: rows.length,
+    shortCount: rows.filter((row) => row.contentType === 'short').length,
     clientCount: byClient.filter((group) => group.clientId !== null).length,
     editorCount: new Set(rows.map((row) => row.editorId).filter(Boolean)).size,
   };

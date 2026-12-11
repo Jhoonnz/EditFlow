@@ -55,3 +55,22 @@ Enquanto nessa coluna, o card mostra “Aguardando cliente”, com a pontualidad
 Tarefas enviadas deixam os contadores/filtros de atraso ativo e alertas de prazo no Kanban, Meu trabalho, perfil, boas-vindas e notificações. Atraso no primeiro envio continua documentado; conclusão, ganhos e custos só ocorrem na etapa final. Alertas de inatividade continuam independentes, conforme a configuração da coluna.
 
 Não há backfill de envio: ativar a opção não marca tarefas já na coluna como enviadas hoje. A próxima entrada real registra o envio. Duplicação não copia esse registro. Testes cobrem ida/volta/reenvio/conclusão, data original, ausência de prazo, permissões, falsificação do snapshot e configuração sem retroatividade. Ainda conferir visualmente nos dois temas e em duas instâncias desktop antes de publicar.
+
+## Shorts com valor próprio (0.1.64)
+
+1. Executar `supabase/migrations/032_short_pricing.sql` no SQL Editor **antes** de instalar a 0.1.64. A versão nova envia o formato ao criar tarefas e lê os campos novos de cobrança; sem a 032, criar tarefas falha.
+2. A 032 depende da 029 e da 031. Não depende do Cron (030).
+
+O que muda no banco:
+
+- `tasks.content_type` (`video` ou `short`, padrão `video`). Editores não podem alterá-lo, como os demais dados de planejamento.
+- `client_billing_settings.short_amount` (valor por short, opcional) e `bundle_short_count` (shorts que compõem o pacote junto com `bundle_size` vídeos).
+- `earning_events` guarda o formato e a composição do pacote de cada entrega.
+- Pacotes só são lançados quando todos os vídeos e todos os shorts estiverem concluídos. Em pacotes sem shorts, um short com `short_amount` é cobrado à parte.
+- Shorts não geram custo de edição.
+- `sync_client_earnings` reconstrói os lançamentos automáticos ainda pendentes (sem pagamento) pela regra atual do cliente. Recebidos, lançamentos em pagamento e manuais não são alterados.
+- Mudar o formato de uma tarefa concluída recalcula seu ganho pendente; se o ganho já foi recebido, a troca é recusada.
+
+Ao corrigir um pacote antigo (ex.: 8 vídeos → 4 vídeos + 4 shorts): o lançamento pendente do pacote atual é desfeito ao salvar o cliente e volta assim que as tarefas que eram shorts forem marcadas como Short.
+
+Testes: 6 cenários novos com PostgreSQL em memória cobrem short sem valor, short avulso, pacote com shorts, correção de pacote pendente, bloqueio com ganho recebido, permissões, criação e duplicação.

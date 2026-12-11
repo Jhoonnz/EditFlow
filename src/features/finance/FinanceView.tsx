@@ -41,6 +41,7 @@ import {
 } from '../../lib/financialCycle';
 import { estimateNetUsd, paymentFeeRule, paymentMethodLabel } from './paymentFees';
 import { receivableTotal, splitReceivables } from './receivables';
+import { describeBundleItems, isShortBillable, standaloneShortAmount } from '../../lib/contentType';
 import type {
   Client,
   ClientBillingSetting,
@@ -151,9 +152,9 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
     if (!quiet) setLoading(true);
     setError(null);
     const [settingsResult, earningsResult, eventsResult, paymentsResult, editorCostsResult, workspaceCycleResult] = await Promise.all([
-      fetchAllRows<ClientBillingSetting>(async (from, to) => await client.from('client_billing_settings').select('client_id, workspace_id, currency, pricing_model, amount_usd, bundle_size, payment_method, fee_percent, fee_fixed_usd, conversion_spread_percent, created_at, updated_at').eq('workspace_id', workspace.id).order('created_at').range(from, to)),
+      fetchAllRows<ClientBillingSetting>(async (from, to) => await client.from('client_billing_settings').select('client_id, workspace_id, currency, pricing_model, amount_usd, bundle_size, short_amount, bundle_short_count, payment_method, fee_percent, fee_fixed_usd, conversion_spread_percent, created_at, updated_at').eq('workspace_id', workspace.id).order('created_at').range(from, to)),
       fetchAllRows<Earning>(async (from, to) => await client.from('earnings').select('id, workspace_id, client_id, source_type, description, item_count, currency, amount_usd, net_amount_usd, payment_method, fee_percent, fee_fixed_usd, conversion_spread_percent, status, earned_at, received_at, exchange_rate_brl, amount_brl, payment_id, created_at, updated_at').eq('workspace_id', workspace.id).order('earned_at', { ascending: false }).range(from, to)),
-      fetchAllRows<EarningEvent>(async (from, to) => await client.from('earning_events').select('id, workspace_id, client_id, task_id, task_title, completed_at, pricing_model, currency, amount_usd, bundle_size, payment_method, fee_percent, fee_fixed_usd, conversion_spread_percent, earning_id, created_at').eq('workspace_id', workspace.id).order('completed_at', { ascending: false }).range(from, to)),
+      fetchAllRows<EarningEvent>(async (from, to) => await client.from('earning_events').select('id, workspace_id, client_id, task_id, task_title, completed_at, content_type, pricing_model, currency, amount_usd, bundle_size, bundle_short_count, payment_method, fee_percent, fee_fixed_usd, conversion_spread_percent, earning_id, created_at').eq('workspace_id', workspace.id).order('completed_at', { ascending: false }).range(from, to)),
       fetchAllRows<EarningPayment>(async (from, to) => await client.from('earning_payments').select('id, workspace_id, client_id, currency, payment_method, entry_count, item_count, gross_amount, estimated_net_amount, fee_percent, fee_fixed, conversion_spread_percent, received_amount_brl, effective_exchange_rate, period_start, period_end, received_at, created_by, created_at').eq('workspace_id', workspace.id).order('received_at', { ascending: false }).range(from, to)),
       fetchAllRows<EditorCostEntry>(async (from, to) => await client.from('editor_cost_entries').select('id, workspace_id, task_id, editor_user_id, editor_name, client_id, task_title, currency, amount, rate_source, completed_at, created_at, updated_at').eq('workspace_id', workspace.id).order('completed_at', { ascending: false }).range(from, to)),
       client.from('workspaces').select('financial_cycle_start_day').eq('id', workspace.id).single(),
@@ -232,7 +233,7 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
   const clientSummaries = useMemo(() => clients.map((client) => {
     const clientEarnings = cycleEarnings.filter((earning) => earning.client_id === client.id);
     const setting = settings.find((item) => item.client_id === client.id);
-    const unallocated = events.filter((event) => event.client_id === client.id && !event.earning_id);
+    const unallocated = events.filter((event) => event.client_id === client.id && !event.earning_id && event.pricing_model === 'bundle');
     const pendingCurrencies = Array.from(new Set(
       earnings
         .filter((earning) => earning.client_id === client.id && earning.status === 'pending')
@@ -247,7 +248,8 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
       previousReceivable: receivableTotal(receivables.previous.filter((entry) => entry.client_id === client.id), rate?.rate ?? null),
       editorCostBrl: totalEditorCostsBrl(cycleEditorCosts.filter((cost) => cost.client_id === client.id), rate),
       itemCount: sum(clientEarnings.map((earning) => earning.item_count)),
-      pendingItems: unallocated.length,
+      pendingVideos: unallocated.filter((event) => event.content_type !== 'short').length,
+      pendingShorts: unallocated.filter((event) => event.content_type === 'short').length,
       pendingCurrencies,
     };
   }).filter((summary) => summary.setting || summary.grossBrl || summary.editorCostBrl || summary.pendingCurrencies.length), [clients, cycleEarnings, cycleEditorCosts, earnings, events, rate, settings, receivables.previous]);
@@ -271,13 +273,15 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
     if (event) return [];
     const client = clients.find((item) => item.id === task.client_id);
     if (!task.client_id || !client) return [{ task, clientName: 'Sem cliente', reason: 'Vincule um cliente para contabilizar esta entrega.' }];
-    if (!settings.some((item) => item.client_id === task.client_id)) return [{ task, clientName: client.name, reason: 'Configure o pagamento deste cliente.' }];
+    const setting = settings.find((item) => item.client_id === task.client_id);
+    if (!setting) return [{ task, clientName: client.name, reason: 'Configure o pagamento deste cliente.' }];
+    if (task.content_type === 'short' && !isShortBillable(setting)) return [{ task, clientName: client.name, reason: 'Configure o valor de short deste cliente para contabilizar este short.' }];
     return [{ task, clientName: client.name, reason: 'A entrega está pronta para ser sincronizada.' }];
   }), [clients, completedCycleTasks, events, settings]);
   const bundleProgress = useMemo(() => clients.flatMap((client) => {
     const setting = settings.find((item) => item.client_id === client.id);
     if (!setting || setting.pricing_model !== 'bundle') return [];
-    const pendingEvents = events.filter((event) => event.client_id === client.id && !event.earning_id);
+    const pendingEvents = events.filter((event) => event.client_id === client.id && !event.earning_id && event.pricing_model === 'bundle');
     return pendingEvents.length ? [{ client, setting, pendingEvents }] : [];
   }), [clients, events, settings]);
   const receivingBatchEligible = useMemo(() => receivingBatch ? cycleEarnings.filter((earning) => (
@@ -828,13 +832,13 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
       <section className="finance-card client-earnings-card finance-client-summary">
           <header><span><WalletCards size={18} /></span><div><h3>Resumo por cliente</h3><p>A receber mostra o saldo antes das taxas. A margem já desconta taxas e edição.</p></div></header>
           <div className="client-earning-list">
-            {clientSummaries.map(({ client, setting, netBrl: clientNetBrl, editorCostBrl: clientEditorCostBrl, itemCount, pendingItems, receivable, previousReceivable: clientPrevious }) => (
+            {clientSummaries.map(({ client, setting, netBrl: clientNetBrl, editorCostBrl: clientEditorCostBrl, itemCount, pendingVideos, pendingShorts, receivable, previousReceivable: clientPrevious }) => (
               <article key={client.id} className="client-receivable-row">
                 <span className="finance-client-avatar">{client.youtube_thumbnail_url ? <img src={client.youtube_thumbnail_url} alt={`Canal de ${client.name}`} /> : client.name.slice(0,1).toUpperCase()}</span>
-                <div><strong>{client.name}</strong><small>{setting ? billingDescription(setting) : 'Sem configuração atual'}{setting?.pricing_model === 'bundle' && pendingItems ? ` · ${pendingItems}/${setting.bundle_size} no próximo pacote` : ''}</small></div>
+                <div><strong>{client.name}</strong><small>{setting ? billingDescription(setting) : 'Sem configuração atual'}{setting?.pricing_model === 'bundle' && (pendingVideos || pendingShorts) ? ` · ${bundleProgressLabel(setting, pendingVideos, pendingShorts)} no próximo pacote` : ''}</small></div>
                 <div className="client-receivable-values">
                   <button type="button" className="client-receivable-button" onClick={() => openEarningHistory('cycle', 'pending', client.id)}><span>A receber no ciclo</span><strong>{receivable.totalBrl === null ? formatNativeReceivable(receivable) : formatBrl(receivable.totalBrl)}</strong><small>{receivable.count ? `${receivable.count} pendente(s) · ver` : 'Sem pendências no ciclo'}</small></button>
-                  <em>{clientNetBrl === null || clientEditorCostBrl === null ? '—' : formatBrl(clientNetBrl - clientEditorCostBrl)}<small>margem · {itemCount} vídeos</small></em>
+                  <em>{clientNetBrl === null || clientEditorCostBrl === null ? '—' : formatBrl(clientNetBrl - clientEditorCostBrl)}<small>margem · {itemCount} {itemCount === 1 ? 'entrega' : 'entregas'}</small></em>
                 </div>
                 {clientPrevious.count > 0 ? <div className="client-previous-receivable"><button type="button" onClick={() => openEarningHistory('previous', 'pending', client.id)}><Clock3 size={13} />Anteriores: {clientPrevious.totalBrl === null ? formatNativeReceivable(clientPrevious) : formatBrl(clientPrevious.totalBrl)}<ChevronRight size={13} /></button></div> : null}
               </article>
@@ -858,7 +862,12 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
       {(deliveryIssues.length || bundleProgress.length) ? <section className="finance-card finance-pending-card">
         <header><span><Clock3 size={18} /></span><div><h3>Entregas em acompanhamento</h3><p>Veja o que ainda não virou um lançamento completo.</p></div></header>
         <div className="finance-pending-list">
-          {bundleProgress.map(({ client, setting, pendingEvents }) => <article key={client.id}><span className="pending-progress"><b style={{ width: `${Math.min(100, pendingEvents.length / setting.bundle_size * 100)}%` }} /></span><div><strong>{client.name}</strong><small>{pendingEvents.map((event) => event.task_title).join(', ')}</small></div><em>{pendingEvents.length}/{setting.bundle_size}<small>próximo pacote</small></em></article>)}
+          {bundleProgress.map(({ client, setting, pendingEvents }) => {
+            const pendingShorts = Math.min(setting.bundle_short_count, pendingEvents.filter((event) => event.content_type === 'short').length);
+            const pendingVideos = Math.min(setting.bundle_size, pendingEvents.length - pendingEvents.filter((event) => event.content_type === 'short').length);
+            const progress = (pendingVideos + pendingShorts) / Math.max(1, setting.bundle_size + setting.bundle_short_count);
+            return <article key={client.id}><span className="pending-progress"><b style={{ width: `${Math.min(100, progress * 100)}%` }} /></span><div><strong>{client.name}</strong><small>{pendingEvents.map((event) => event.content_type === 'short' ? `${event.task_title} (short)` : event.task_title).join(', ')}</small></div><em>{bundleProgressLabel(setting, pendingVideos, pendingShorts)}<small>próximo pacote</small></em></article>;
+          })}
           {deliveryIssues.map(({ task, clientName, reason }) => <article className="issue" key={task.id}><span className="pending-warning"><FilePlus2 size={15} /></span><div><strong>{task.title}</strong><small>{clientName} · {reason}</small></div><em>Não lançado</em></article>)}
         </div>
       </section> : null}
@@ -939,7 +948,7 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
         <div className="receive-dialog-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setReceivingBatch(null); }}>
           <section className="receive-dialog batch-receive-dialog" role="dialog" aria-modal="true" aria-labelledby="receive-dialog-title">
             <header><span><Banknote size={18} /></span><div><h3 id="receive-dialog-title">Receber em lote</h3><p>{receivingBatchClient?.name} · escolha pelo menos dois lançamentos da transferência.</p></div><button disabled={saving} onClick={() => setReceivingBatch(null)} aria-label="Fechar"><X size={17} /></button></header>
-            <div className="receive-dialog-summary"><div><span>Lançamentos</span><strong>{receivingBatchSelected.length} · {sum(receivingBatchSelected.map((earning) => earning.item_count))} vídeos</strong></div><div><span>Bruto</span><strong>{formatMoney(receivingBatchGross, receivingBatch.currency)}</strong></div><div><span>Líquido estimado</span><strong>{formatMoney(receivingBatchNet, receivingBatch.currency)}</strong></div></div>
+            <div className="receive-dialog-summary"><div><span>Lançamentos</span><strong>{receivingBatchSelected.length} · {sum(receivingBatchSelected.map((earning) => earning.item_count))} entregas</strong></div><div><span>Bruto</span><strong>{formatMoney(receivingBatchGross, receivingBatch.currency)}</strong></div><div><span>Líquido estimado</span><strong>{formatMoney(receivingBatchNet, receivingBatch.currency)}</strong></div></div>
 
             <div className="batch-receive-grid">
               <label><span>Cliente</span><select value={receivingBatch.clientId ?? ''} onChange={(event) => changeBatchGroup(event.target.value)}>{Array.from(new Set(batchEligibleGroups.map((group) => group.clientId))).map((clientId) => <option key={clientId} value={clientId}>{clients.find((client) => client.id === clientId)?.name ?? 'Cliente'}</option>)}</select></label>
@@ -953,7 +962,7 @@ export function FinanceView({ workspace, clients, members, tasks }: Props) {
               <header><div><strong>Lançamentos do período</strong><small>{receivingBatchEligible.length} disponíveis</small></div><button type="button" onClick={() => setReceivingBatch({ ...receivingBatch, selectedIds: receivingBatchSelected.length === receivingBatchEligible.length ? [] : receivingBatchEligible.map((earning) => earning.id) })}>{receivingBatchSelected.length === receivingBatchEligible.length ? 'Desmarcar todos' : 'Selecionar todos'}</button></header>
               <div>{receivingBatchEligible.map((earning) => <label key={earning.id}>
                 <input type="checkbox" checked={receivingBatch.selectedIds.includes(earning.id)} onChange={() => toggleBatchEarning(earning.id)} />
-                <span><strong>{earning.description}</strong><small>{formatCompactDate(earning.earned_at)} · {earning.item_count} {earning.item_count === 1 ? 'vídeo' : 'vídeos'}</small></span>
+                <span><strong>{earning.description}</strong><small>{formatCompactDate(earning.earned_at)} · {earning.item_count} {earning.item_count === 1 ? 'entrega' : 'entregas'}</small></span>
                 <b>{formatMoney(earning.amount_usd, earning.currency)}</b>
               </label>)}</div>
             </div>
@@ -983,6 +992,8 @@ function normalizeBillingSetting(row: Record<string, unknown>) {
     currency: (row.currency === 'BRL' ? 'BRL' : 'USD') as BillingCurrency,
     amount_usd: Number(row.amount_usd),
     bundle_size: Number(row.bundle_size),
+    bundle_short_count: Number(row.bundle_short_count ?? 0),
+    short_amount: row.short_amount === null || row.short_amount === undefined ? null : Number(row.short_amount),
     payment_method: (row.payment_method ?? 'none') as PaymentMethod,
     fee_percent: Number(row.fee_percent ?? 0),
     fee_fixed_usd: Number(row.fee_fixed_usd ?? 0),
@@ -1039,6 +1050,8 @@ function normalizeEarningEvent(row: Record<string, unknown>) {
     currency: (row.currency === 'BRL' ? 'BRL' : 'USD') as BillingCurrency,
     amount_usd: Number(row.amount_usd),
     bundle_size: Number(row.bundle_size),
+    bundle_short_count: Number(row.bundle_short_count ?? 0),
+    content_type: row.content_type === 'short' ? 'short' : 'video',
     payment_method: (row.payment_method ?? 'none') as PaymentMethod,
     fee_percent: Number(row.fee_percent ?? 0),
     fee_fixed_usd: Number(row.fee_fixed_usd ?? 0),
@@ -1252,9 +1265,18 @@ function formatCompactDate(date: string) {
 
 function billingDescription(setting: ClientBillingSetting) {
   const method = setting.currency === 'BRL' ? 'PIX · sem taxas' : paymentMethodLabel(setting.payment_method);
+  const shortAmount = standaloneShortAmount(setting);
+  const shortPrice = shortAmount === null ? '' : ` · ${formatMoney(shortAmount, setting.currency)} por short`;
   return setting.pricing_model === 'per_video'
-    ? `${formatMoney(setting.amount_usd, setting.currency)} por vídeo · ${method}`
-    : `${formatMoney(setting.amount_usd, setting.currency)} a cada ${setting.bundle_size} vídeos · ${method}`;
+    ? `${formatMoney(setting.amount_usd, setting.currency)} por vídeo${shortPrice} · ${method}`
+    : `${formatMoney(setting.amount_usd, setting.currency)} a cada ${describeBundleItems(setting.bundle_size, setting.bundle_short_count)}${shortPrice} · ${method}`;
+}
+
+/** Items already done toward the next bundle, e.g. "3/4 vídeos · 1/4 shorts". */
+function bundleProgressLabel(setting: ClientBillingSetting, pendingVideos: number, pendingShorts: number) {
+  const videos = `${Math.min(pendingVideos, setting.bundle_size)}/${setting.bundle_size}`;
+  if (setting.bundle_short_count <= 0) return videos;
+  return `${videos} vídeos · ${Math.min(pendingShorts, setting.bundle_short_count)}/${setting.bundle_short_count} shorts`;
 }
 
 function sum(values: number[]) {

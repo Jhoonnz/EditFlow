@@ -53,7 +53,7 @@ beforeAll(async () => {
     create publication supabase_realtime;
   `);
   const directory = resolve('supabase/migrations');
-  for (const name of readdirSync(directory).filter((name) => /^\d{3}.*\.sql$/.test(name) && Number(name.slice(0, 3)) <= 31 && !name.startsWith('030_')).sort()) {
+  for (const name of readdirSync(directory).filter((name) => /^\d{3}.*\.sql$/.test(name) && Number(name.slice(0, 3)) <= 32 && !name.startsWith('030_')).sort()) {
     // gen_random_uuid is built into PostgreSQL; optional pgcrypto binaries are
     // not shipped by this in-memory test engine. No application SQL is removed.
     const sql = readFileSync(resolve(directory, name), 'utf8').replace('create extension if not exists pgcrypto;', '');
@@ -280,5 +280,103 @@ describe('Kanban database integration', () => {
     expect(updated.activity_at).toBe((await task(a.id)).activity_at);
     await db.query('select public.process_workspace_automation_alerts($1)', [workspace]);
     expect((await db.query("select id from public.notifications where task_id=$1 and type='automation_alert'", [a.id])).rows).toHaveLength(1);
+  });
+});
+
+describe('Shorts e pacotes com shorts', () => {
+  type EarningRow = { description: string; item_count: number; amount_usd: string; status: string; source_type: string };
+  async function earnings() {
+    return (await db.query<EarningRow>('select description,item_count,amount_usd::text,status,source_type from public.earnings where workspace_id=$1 order by earned_at,description', [workspace])).rows;
+  }
+  async function setShort(row: Task) {
+    await db.query("update public.tasks set content_type='short' where id=$1", [row.id]);
+    return task(row.id);
+  }
+  async function bundle(videos: number, shorts: number, amount = 1200) {
+    await db.query("update public.client_billing_settings set currency='USD',pricing_model='bundle',amount_usd=$2,bundle_size=$3,bundle_short_count=$4 where client_id=$1", [client, amount, videos, shorts]);
+    await db.query('select public.sync_client_earnings($1)', [client]);
+  }
+
+  it('short sem valor configurado não gera ganho nem custo; com valor, gera ganho do short e nenhum custo de editor', async () => {
+    const short = await setShort(await createTask('Short 1'));
+    await move(short, final);
+    expect(await count('earnings')).toBe(0);
+    expect(await count('editor_cost_entries')).toBe(0);
+    await db.query('update public.client_billing_settings set short_amount=30 where client_id=$1', [client]);
+    await db.query('select public.sync_client_earnings($1)', [client]);
+    expect(await earnings()).toMatchObject([{ description: 'Short 1', item_count: 1, amount_usd: '30.00', source_type: 'per_video' }]);
+    const video = await move(await createTask('Vídeo 1'), final);
+    expect(video.completed_at).not.toBeNull();
+    expect((await earnings()).map((row) => row.amount_usd).sort()).toEqual(['100.00', '30.00']);
+    expect(await count('editor_cost_entries')).toBe(1);
+  });
+
+  it('pacote fecha somente com todos os vídeos e todos os shorts', async () => {
+    await bundle(2, 1);
+    const v1 = await move(await createTask('V1'), final);
+    const v2 = await move(await createTask('V2'), final);
+    const v3 = await move(await createTask('V3'), final);
+    expect([v1, v2, v3].every((row) => row.completed_at)).toBe(true);
+    expect(await count('earnings')).toBe(0);
+    await move(await setShort(await createTask('S1')), final);
+    expect(await earnings()).toMatchObject([{ description: 'Pacote de 2 vídeos e 1 short', item_count: 3, amount_usd: '1200.00', source_type: 'bundle' }]);
+    const pending = (await db.query<{ task_title: string; content_type: string }>('select task_title,content_type from public.earning_events where client_id=$1 and earning_id is null', [client])).rows;
+    expect(pending).toEqual([{ task_title: 'V3', content_type: 'video' }]);
+    // Shorts are not paid to editors; the three videos are.
+    expect(await count('editor_cost_entries')).toBe(3);
+  });
+
+  it('em pacote sem shorts, o short é cobrado à parte quando o cliente tem valor de short', async () => {
+    await db.query('update public.client_billing_settings set short_amount=50 where client_id=$1', [client]);
+    await bundle(2, 0);
+    await move(await setShort(await createTask('Short avulso')), final);
+    expect(await earnings()).toMatchObject([{ description: 'Short avulso', item_count: 1, amount_usd: '50.00', source_type: 'per_video' }]);
+    await move(await createTask('V1'), final);
+    expect(await count('earnings')).toBe(1);
+  });
+
+  it('corrigir um pacote antigo reconstrói só o pendente e trocar o formato reprecifica a entrega', async () => {
+    await bundle(4, 0);
+    const done = [] as Task[];
+    for (const title of ['A', 'B', 'C', 'D']) done.push(await move(await createTask(title), final));
+    expect(await earnings()).toMatchObject([{ description: 'Pacote de 4 vídeos', item_count: 4, status: 'pending' }]);
+    // Same client now sends 2 videos + 2 shorts per bundle.
+    await bundle(2, 2);
+    expect(await count('earnings')).toBe(0);
+    await setShort(await task(done[2].id));
+    expect(await count('earnings')).toBe(0);
+    await setShort(await task(done[3].id));
+    expect(await earnings()).toMatchObject([{ description: 'Pacote de 2 vídeos e 2 shorts', item_count: 4, status: 'pending' }]);
+    expect(await count('editor_cost_entries')).toBe(2);
+    // Going back to video reopens the bundle; the editor cost returns.
+    await db.query("update public.tasks set content_type='video' where id=$1", [done[3].id]);
+    expect(await count('earnings')).toBe(0);
+    expect(await count('editor_cost_entries')).toBe(3);
+  });
+
+  it('não altera ganhos recebidos e bloqueia a troca de formato de uma entrega recebida', async () => {
+    const video = await move(await createTask('Recebido'), final);
+    await db.exec('reset role');
+    await db.query("update public.earnings set status='received',received_at=now(),exchange_rate_brl=1,amount_brl=100 where workspace_id=$1", [workspace]);
+    await signIn(owner);
+    await db.query('update public.client_billing_settings set amount_usd=250,short_amount=50 where client_id=$1', [client]);
+    await db.query('select public.sync_client_earnings($1)', [client]);
+    expect(await earnings()).toMatchObject([{ description: 'Recebido', amount_usd: '100.00', status: 'received' }]);
+    await expect(db.query("update public.tasks set content_type='short' where id=$1", [video.id])).rejects.toThrow(/já foi recebido/);
+    expect((await task(video.id)).content_type).toBe('video');
+  });
+
+  it('editor não muda o formato; criação e duplicação mantêm o formato', async () => {
+    const row = await createTask('Planejado');
+    await signIn(editor);
+    await expect(db.query("update public.tasks set content_type='short' where id=$1", [row.id])).rejects.toThrow(/planning details/);
+    await signIn(owner);
+    const created = (await db.query<{ id: string }>(`select public.create_task_with_download_link($1,$2,$3,$4,null,'Novo short','', 'normal',1,null,1,null,null,'short') as id`, [workspace, board, first, client])).rows[0].id;
+    expect((await task(created)).content_type).toBe('short');
+    const legacy = (await db.query<{ id: string }>(`select public.create_task_with_download_link($1,$2,$3,$4,null,'Antigo','', 'normal',1,null,1,null,null) as id`, [workspace, board, first, client])).rows[0].id;
+    expect((await task(legacy)).content_type).toBe('video');
+    const copy = (await db.query<{ row: Task }>('select to_jsonb(public.duplicate_task($1,false)) as row', [created])).rows[0].row;
+    expect(copy.content_type).toBe('short');
+    await expect(db.query("update public.tasks set content_type='reel' where id=$1", [row.id])).rejects.toThrow(/content_type_check/);
   });
 });

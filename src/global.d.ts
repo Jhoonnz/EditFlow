@@ -99,10 +99,12 @@ type EditFlowProductionReport = {
   editorFilter: string;
   searchFilter: string;
   total: number;
+  /** Shorts included in total; the remainder are videos. */
+  shortCount: number;
   clientCount: number;
   editorCount: number;
-  byClient: Array<{ name: string; count: number }>;
-  rows: Array<{ title: string; client: string; editor: string; completedAt: string; archived: boolean }>;
+  byClient: Array<{ name: string; count: number; shortCount: number }>;
+  rows: Array<{ title: string; client: string; editor: string; completedAt: string; archived: boolean; short: boolean }>;
 };
 
 interface Window {

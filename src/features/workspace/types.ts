@@ -80,6 +80,7 @@ export type Client = {
 };
 
 export type TaskPriority = 'low' | 'normal' | 'high' | 'urgent';
+export type TaskContentType = 'video' | 'short';
 
 export type ClientTaskTemplate = {
   client_id: string;
@@ -107,6 +108,7 @@ export type Task = {
   title: string;
   description: string;
   priority: TaskPriority;
+  content_type: TaskContentType;
   position: number;
   due_at: string | null;
   completed_at: string | null;
@@ -134,6 +136,10 @@ export type ClientBillingSetting = {
   pricing_model: BillingPricingModel;
   amount_usd: number;
   bundle_size: number;
+  /** Price of one short. Per-video clients only, or bundles without shorts. */
+  short_amount: number | null;
+  /** Shorts that complete a bundle together with bundle_size videos. */
+  bundle_short_count: number;
   payment_method: PaymentMethod;
   fee_percent: number;
   fee_fixed_usd: number;
@@ -232,10 +238,12 @@ export type EarningEvent = {
   task_id: string | null;
   task_title: string;
   completed_at: string;
+  content_type: TaskContentType;
   pricing_model: BillingPricingModel;
   currency: BillingCurrency;
   amount_usd: number;
   bundle_size: number;
+  bundle_short_count: number;
   payment_method: PaymentMethod;
   fee_percent: number;
   fee_fixed_usd: number;
@@ -262,6 +270,7 @@ export type TaskDraft = {
   title: string;
   description: string;
   priority: TaskPriority;
+  content_type: TaskContentType;
   due_at: string;
   client_id: string;
   assignee_id: string;

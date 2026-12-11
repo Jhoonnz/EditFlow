@@ -15,13 +15,17 @@ export function isProductionReport(value: unknown): value is EditFlowProductionR
     || !shortText(report.editorFilter, 120) || !shortText(report.searchFilter, 120)
     || !(['week', 'custom', 'month', 'cycle'] as const).includes(report.periodKind as EditFlowProductionReport['periodKind'])
     || !validPeriodKey(report.periodKind, report.periodKey)
-    || !count(report.total) || !count(report.clientCount) || !count(report.editorCount)
+    || !count(report.total) || !count(report.shortCount) || Number(report.shortCount) > Number(report.total)
+    || !count(report.clientCount) || !count(report.editorCount)
     || !Array.isArray(report.byClient) || !Array.isArray(report.rows)
     || report.byClient.length > 1_000 || report.rows.length !== report.total) return false;
-  if (!report.byClient.every((row) => row && shortText(row.name, 160) && count(row.count))) return false;
+  if (!report.byClient.every((row) => row && shortText(row.name, 160) && count(row.count) && count(row.shortCount) && row.shortCount <= row.count)) return false;
   if (report.byClient.reduce((sum, row) => sum + row.count, 0) !== report.total) return false;
+  if (report.byClient.reduce((sum, row) => sum + row.shortCount, 0) !== report.shortCount) return false;
+  if (report.rows.filter((row) => row?.short === true).length !== report.shortCount) return false;
   return report.rows.every((row) => row && shortText(row.title, 300) && shortText(row.client, 160)
-    && shortText(row.editor, 160) && shortText(row.completedAt, 80) && typeof row.archived === 'boolean');
+    && shortText(row.editor, 160) && shortText(row.completedAt, 80) && typeof row.archived === 'boolean'
+    && typeof row.short === 'boolean');
 }
 
 function validPeriodKey(kind: EditFlowProductionReport['periodKind'] | undefined, key: string | undefined) {
@@ -43,8 +47,8 @@ function validPeriodKey(kind: EditFlowProductionReport['periodKind'] | undefined
 }
 
 export function productionReportHtml(report: EditFlowProductionReport) {
-  const clientRows = report.byClient.map((client) => `<div class="client"><strong>${escapeHtml(client.name)}</strong><span>${client.count} ${client.count === 1 ? 'vídeo' : 'vídeos'}</span></div>`).join('');
-  const videoRows = report.rows.map((row) => `<tr><td><strong>${escapeHtml(row.title)}</strong>${row.archived ? '<small>Arquivado</small>' : ''}</td><td>${escapeHtml(row.client)}</td><td>${escapeHtml(row.editor)}</td><td>${escapeHtml(row.completedAt)}</td></tr>`).join('');
+  const clientRows = report.byClient.map((client) => `<div class="client"><strong>${escapeHtml(client.name)}</strong><span>${deliveryCount(client.count, client.shortCount)}</span></div>`).join('');
+  const videoRows = report.rows.map((row) => `<tr><td><strong>${escapeHtml(row.title)}</strong>${row.short ? '<small>Short</small>' : ''}${row.archived ? '<small>Arquivado</small>' : ''}</td><td>${escapeHtml(row.client)}</td><td>${escapeHtml(row.editor)}</td><td>${escapeHtml(row.completedAt)}</td></tr>`).join('');
   return `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>
     @page { size: A4 landscape; margin: 13mm 12mm; }
     * { box-sizing: border-box; }
@@ -72,12 +76,18 @@ export function productionReportHtml(report: EditFlowProductionReport) {
     footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #e9e6f0; color: #8c8795; font-size: 8px; }
   </style></head><body>
     <header><div><h1>EditFlow</h1><p>${escapeHtml(report.workspaceName)} · Relatório de produção</p></div><div class="period"><strong>${escapeHtml(report.periodLabel)}</strong><p>${periodKindLabel(report.periodKind)}</p><p>Gerado em ${escapeHtml(report.generatedAt)}</p></div></header>
-    <section class="summary"><article><span>Vídeos concluídos</span><strong>${report.total}</strong></article><article><span>Clientes atendidos</span><strong>${report.clientCount}</strong></article><article><span>Responsáveis atuais</span><strong>${report.editorCount}</strong></article></section>
+    <section class="summary">${report.shortCount ? `<article><span>Vídeos concluídos</span><strong>${report.total - report.shortCount}</strong></article><article><span>Shorts concluídos</span><strong>${report.shortCount}</strong></article>` : `<article><span>Vídeos concluídos</span><strong>${report.total}</strong></article>`}<article><span>Clientes atendidos</span><strong>${report.clientCount}</strong></article><article><span>Responsáveis atuais</span><strong>${report.editorCount}</strong></article></section>
     <p class="filters">Cliente: ${escapeHtml(report.clientFilter)} · Responsável: ${escapeHtml(report.editorFilter)}${report.searchFilter ? ` · Busca: ${escapeHtml(report.searchFilter)}` : ''}</p>
     <h2>Produção por cliente</h2>${report.byClient.length ? `<div class="clients">${clientRows}</div>` : '<div class="empty">Nenhum vídeo concluído no período.</div>'}
     <h2>Vídeos concluídos</h2>${report.rows.length ? `<table><thead><tr><th>Vídeo</th><th>Cliente</th><th>Responsável</th><th>Conclusão</th></tr></thead><tbody>${videoRows}</tbody></table>` : '<div class="empty">Nenhum vídeo para listar.</div>'}
     <footer>Datas baseadas na última entrada registrada na etapa final; sem histórico, usa-se a data de conclusão salva. Tarefas arquivadas continuam incluídas. O responsável reflete a atribuição atual.</footer>
   </body></html>`;
+}
+
+function deliveryCount(total: number, shorts: number) {
+  const videos = total - shorts;
+  const videoLabel = `${videos} ${videos === 1 ? 'vídeo' : 'vídeos'}`;
+  return shorts ? `${videoLabel} · ${shorts} ${shorts === 1 ? 'short' : 'shorts'}` : videoLabel;
 }
 
 function periodKindLabel(kind: EditFlowProductionReport['periodKind']) {

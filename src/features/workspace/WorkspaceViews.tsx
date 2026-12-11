@@ -7,6 +7,7 @@ import { ReleaseNotesDialog } from '../../components/ReleaseNotesDialog';
 import { releaseNotesUpTo } from '../../lib/releaseNotes';
 import { useDialogFocus } from '../../lib/useDialogFocus';
 import { estimateNetUsd, paymentFeeRule, paymentFeeRules, paymentMethodLabel } from '../finance/paymentFees';
+import { describeBundleItems, standaloneShortAmount } from '../../lib/contentType';
 import type { BillingCurrency, BillingPricingModel, Client, ClientBillingSetting, EditFlowAccountSearchResult, EditorClientCompensationRate, EditorCompensationSetting, PaymentMethod, Task, WorkspaceInvitation, WorkspaceMember, WorkspaceRole, WorkspaceSummary } from './types';
 
 export function ClientsView({
@@ -32,6 +33,8 @@ export function ClientsView({
   const [billingCurrency, setBillingCurrency] = useState<BillingCurrency>('USD');
   const [amountUsd, setAmountUsd] = useState('');
   const [bundleSize, setBundleSize] = useState('5');
+  const [bundleShortCount, setBundleShortCount] = useState('0');
+  const [shortAmount, setShortAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('none');
   const [feePercent, setFeePercent] = useState('0');
   const [feeFixedUsd, setFeeFixedUsd] = useState('0');
@@ -50,7 +53,7 @@ export function ClientsView({
     setBillingLoading(true);
     const { data, error: billingError } = await supabase
       .from('client_billing_settings')
-      .select('client_id, workspace_id, currency, pricing_model, amount_usd, bundle_size, payment_method, fee_percent, fee_fixed_usd, conversion_spread_percent, created_at, updated_at')
+      .select('client_id, workspace_id, currency, pricing_model, amount_usd, bundle_size, short_amount, bundle_short_count, payment_method, fee_percent, fee_fixed_usd, conversion_spread_percent, created_at, updated_at')
       .eq('workspace_id', workspace.id);
     if (billingError) {
       const missingSchema = isMissingFinanceSchema(billingError.message);
@@ -75,6 +78,8 @@ export function ClientsView({
     setBillingCurrency('USD');
     setAmountUsd('');
     setBundleSize('5');
+    setBundleShortCount('0');
+    setShortAmount('');
     applyPaymentMethod('none');
     setError(null);
     setFormOpen(false);
@@ -124,11 +129,17 @@ export function ClientsView({
     }
     const parsedAmount = Number(amountUsd.replace(',', '.'));
     const parsedBundleSize = billingMode === 'bundle' ? Number(bundleSize) : 1;
+    const parsedBundleShortCount = billingMode === 'bundle' ? Number(bundleShortCount || '0') : 0;
+    const parsedShortAmount = shortAmount.trim() ? Number(shortAmount.replace(',', '.')) : null;
+    const shortSoldSeparately = billingMode === 'per_video' || (billingMode === 'bundle' && parsedBundleShortCount === 0);
     const parsedFeePercent = Number(feePercent.replace(',', '.'));
     const parsedFixedFee = Number(feeFixedUsd.replace(',', '.'));
     const parsedConversionSpread = Number(conversionSpreadPercent.replace(',', '.'));
     if (isOwner && billingMode !== 'none' && (!Number.isFinite(parsedAmount) || parsedAmount <= 0)) return setError(`Digite um valor em ${billingCurrency === 'BRL' ? 'real' : 'dólar'} maior que zero.`);
-    if (isOwner && billingMode === 'bundle' && (!Number.isInteger(parsedBundleSize) || parsedBundleSize < 2)) return setError('O pacote precisa ter pelo menos 2 vídeos.');
+    if (isOwner && billingMode === 'bundle' && (!Number.isInteger(parsedBundleSize) || parsedBundleSize < 1 || parsedBundleSize > 1000)) return setError('O pacote precisa ter pelo menos 1 vídeo.');
+    if (isOwner && billingMode === 'bundle' && (!Number.isInteger(parsedBundleShortCount) || parsedBundleShortCount < 0 || parsedBundleShortCount > 1000)) return setError('Digite a quantidade de shorts do pacote (0 se não houver).');
+    if (isOwner && billingMode === 'bundle' && parsedBundleSize + parsedBundleShortCount < 2) return setError('O pacote precisa ter pelo menos 2 entregas, somando vídeos e shorts.');
+    if (isOwner && billingMode !== 'none' && shortSoldSeparately && parsedShortAmount !== null && (!Number.isFinite(parsedShortAmount) || parsedShortAmount <= 0)) return setError('Digite um valor por short maior que zero, ou deixe o campo em branco.');
     if (isOwner && billingMode !== 'none' && (!validPercent(parsedFeePercent) || !validPercent(parsedConversionSpread) || !Number.isFinite(parsedFixedFee) || parsedFixedFee < 0)) return setError('Revise as taxas de recebimento informadas.');
 
     setSaving(true);
@@ -183,6 +194,8 @@ export function ClientsView({
           pricing_model: billingMode,
           amount_usd: parsedAmount,
           bundle_size: parsedBundleSize,
+          bundle_short_count: parsedBundleShortCount,
+          short_amount: shortSoldSeparately ? parsedShortAmount : null,
           payment_method: paymentMethod,
           fee_percent: parsedFeePercent,
           fee_fixed_usd: parsedFixedFee,
@@ -235,6 +248,8 @@ export function ClientsView({
     setBillingCurrency(setting?.currency ?? 'USD');
     setAmountUsd(setting ? String(setting.amount_usd) : '');
     setBundleSize(setting ? String(setting.bundle_size) : '5');
+    setBundleShortCount(setting ? String(setting.bundle_short_count) : '0');
+    setShortAmount(setting?.short_amount ? String(setting.short_amount) : '');
     if (setting) {
       setPaymentMethod(setting.payment_method);
       setFeePercent(String(setting.fee_percent));
@@ -290,9 +305,14 @@ export function ClientsView({
                 <>
                   <div className="client-payment-values">
                       <label><span>Moeda do pagamento</span><select className="client-currency-select" value={billingCurrency} onChange={(event) => applyBillingCurrency(event.target.value as BillingCurrency)}><option value="USD">Dólar americano (USD)</option><option value="BRL">Real brasileiro (BRL)</option></select></label>
-                      <label><span>Valor bruto</span><div><b>{billingCurrency === 'BRL' ? 'R$' : 'US$'}</b><input inputMode="decimal" value={amountUsd} onChange={(event) => setAmountUsd(event.target.value)} placeholder={billingCurrency === 'BRL' ? '800,00' : '200.00'} /></div></label>
-                    {billingMode === 'bundle' ? <label><span>Vídeos no pacote</span><div><input type="number" min="2" max="1000" value={bundleSize} onChange={(event) => setBundleSize(event.target.value)} /><b>vídeos</b></div></label> : null}
+                      <label><span>{billingMode === 'bundle' ? 'Valor do pacote' : 'Valor por vídeo'}</span><div><b>{billingCurrency === 'BRL' ? 'R$' : 'US$'}</b><input inputMode="decimal" value={amountUsd} onChange={(event) => setAmountUsd(event.target.value)} placeholder={billingCurrency === 'BRL' ? '800,00' : '200.00'} /></div></label>
+                    {billingMode === 'bundle' ? <label><span>Vídeos no pacote</span><div><input type="number" min="1" max="1000" value={bundleSize} onChange={(event) => setBundleSize(event.target.value)} /><b>vídeos</b></div></label> : null}
+                    {billingMode === 'bundle' ? <label><span>Shorts no pacote</span><div><input type="number" min="0" max="1000" value={bundleShortCount} onChange={(event) => setBundleShortCount(event.target.value)} /><b>shorts</b></div></label> : null}
+                    {billingMode === 'per_video' || Number(bundleShortCount || '0') === 0 ? <label><span>{billingMode === 'bundle' ? 'Short avulso' : 'Valor por short'} <small>Opcional</small></span><div><b>{billingCurrency === 'BRL' ? 'R$' : 'US$'}</b><input inputMode="decimal" value={shortAmount} onChange={(event) => setShortAmount(event.target.value)} placeholder={billingCurrency === 'BRL' ? '200,00' : '50.00'} /></div></label> : null}
                   </div>
+                  <p className="client-short-pricing-note">{billingMode === 'bundle' && Number(bundleShortCount || '0') > 0
+                    ? `O pacote só fecha quando todos os ${bundleSize || 0} vídeos e ${bundleShortCount} shorts forem concluídos. Shorts não geram custo de editor.`
+                    : 'Marque a tarefa como Short para usar este valor. Sem valor, shorts deste cliente não geram ganho. Shorts não geram custo de editor.'}</p>
                   <label className="payment-provider-select"><span>Como você recebe</span><select value={paymentMethod} onChange={(event) => applyPaymentMethod(event.target.value as PaymentMethod)}>{paymentFeeRules.filter((rule) => billingCurrency === 'USD' || rule.method === 'none').map((rule) => <option value={rule.method} key={rule.method}>{billingCurrency === 'BRL' ? 'PIX · sem taxas' : rule.label}</option>)}</select></label>
                   {paymentMethod === 'custom' ? (
                     <div className="client-fee-values">
@@ -755,7 +775,7 @@ export function TeamView({
       {compensationEditor ? (
         <div className="editor-compensation-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) setCompensationEditor(null); }}>
           <section className="editor-compensation-dialog" role="dialog" aria-modal="true" aria-labelledby="editor-compensation-title">
-            <header><span><CircleDollarSign size={19} /></span><div><h3 id="editor-compensation-title">Pagamento de {compensationEditor.display_name}</h3><p>Defina quanto este editor recebe por vídeo concluído.</p></div><button disabled={saving} onClick={() => setCompensationEditor(null)} aria-label="Fechar"><X size={17} /></button></header>
+            <header><span><CircleDollarSign size={19} /></span><div><h3 id="editor-compensation-title">Pagamento de {compensationEditor.display_name}</h3><p>Defina quanto este editor recebe por vídeo concluído. Shorts não geram pagamento ao editor.</p></div><button disabled={saving} onClick={() => setCompensationEditor(null)} aria-label="Fechar"><X size={17} /></button></header>
             <div className="editor-compensation-body">
               <section className="editor-default-rate">
                 <div><strong>Valor padrão</strong><small>Usado para qualquer cliente que não tenha uma exceção.</small></div>
@@ -1427,6 +1447,8 @@ function normalizeBillingSetting(row: Record<string, unknown>) {
     currency: (row.currency === 'BRL' ? 'BRL' : 'USD') as BillingCurrency,
     amount_usd: Number(row.amount_usd),
     bundle_size: Number(row.bundle_size),
+    bundle_short_count: Number(row.bundle_short_count ?? 0),
+    short_amount: row.short_amount === null || row.short_amount === undefined ? null : Number(row.short_amount),
     payment_method: (row.payment_method ?? 'none') as PaymentMethod,
     fee_percent: Number(row.fee_percent ?? 0),
     fee_fixed_usd: Number(row.fee_fixed_usd ?? 0),
@@ -1436,9 +1458,11 @@ function normalizeBillingSetting(row: Record<string, unknown>) {
 
 function billingDescription(setting: ClientBillingSetting) {
   const amount = formatBillingCurrency(setting.amount_usd, setting.currency);
+  const shortAmount = standaloneShortAmount(setting);
+  const shortPrice = shortAmount === null ? '' : ` · ${formatBillingCurrency(shortAmount, setting.currency)} por short`;
   return setting.pricing_model === 'per_video'
-    ? `${amount} por vídeo · ${paymentMethodLabel(setting.payment_method)}`
-    : `${amount} a cada ${setting.bundle_size} vídeos · ${paymentMethodLabel(setting.payment_method)}`;
+    ? `${amount} por vídeo${shortPrice} · ${paymentMethodLabel(setting.payment_method)}`
+    : `${amount} a cada ${describeBundleItems(setting.bundle_size, setting.bundle_short_count)}${shortPrice} · ${paymentMethodLabel(setting.payment_method)}`;
 }
 
 function PaymentEstimate({ currency, grossAmount, paymentMethod, feePercent, fixedFee, conversionSpreadPercent }: {

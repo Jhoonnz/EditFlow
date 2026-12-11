@@ -1,5 +1,41 @@
 [
   {
+    "version": "0.1.64",
+    "date": "2026-12-11",
+    "title": "Shorts com valor próprio",
+    "summary": "Marque cada tarefa como vídeo ou short e cobre os shorts separadamente, por unidade ou dentro de pacotes.",
+    "sections": [
+      {
+        "kind": "new",
+        "title": "Formato da entrega",
+        "items": [
+          "Cada tarefa agora tem o formato Vídeo ou Short. Tarefas existentes continuam como Vídeo.",
+          "Shorts aparecem identificados no quadro, na lista e nos relatórios de produção, inclusive no PDF.",
+          "Somente proprietários e administradores definem o formato. Duplicar uma tarefa mantém o formato original."
+        ]
+      },
+      {
+        "kind": "new",
+        "title": "Preço de short por cliente",
+        "items": [
+          "Clientes cobrados por vídeo podem ter um valor por short. Sem esse valor, shorts do cliente não geram ganho, e o editor de tarefas avisa.",
+          "Pacotes passam a ser compostos por vídeos e shorts, como 4 vídeos + 4 shorts. O pacote só é lançado quando todos os vídeos e todos os shorts forem concluídos.",
+          "Em pacotes sem shorts, um short pode ser cobrado à parte pelo valor de short avulso.",
+          "A aba Ganhos mostra o progresso do próximo pacote separando vídeos e shorts."
+        ]
+      },
+      {
+        "kind": "improved",
+        "title": "Custos e correções",
+        "items": [
+          "Shorts não geram custo de edição para o editor responsável.",
+          "Ao alterar a cobrança de um cliente, apenas os lançamentos ainda pendentes são recalculados. Valores recebidos e lançamentos manuais não mudam.",
+          "Mudar o formato de uma tarefa já concluída recalcula o ganho pendente. Se o ganho já foi recebido, a troca é bloqueada."
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.1.63",
     "date": "2026-09-29",
     "title": "Datas personalizadas nos relatórios",

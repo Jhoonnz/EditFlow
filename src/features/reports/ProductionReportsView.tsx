@@ -4,6 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { fetchAllRows } from '../../lib/paginatedQuery';
 import { currentFinancialCycle, financialCycleRange, formatFinancialCycle, normalizeCycleStartDay, shiftMonthKey } from '../../lib/financialCycle';
 import { buildProductionReport, latestCompletionMoves, type TaskMoveForReport } from '../../lib/productionReport';
+import { formatContentCount } from '../../lib/contentType';
 import { customProductionPeriodRange, formatProductionDateRange, shiftWeeklyProductionPeriod, toLocalDateKey, weeklyProductionPeriodRange } from '../../lib/productionPeriod';
 import type { Client, Task, WorkspaceMember, WorkspaceSummary } from '../workspace/types';
 
@@ -139,11 +140,12 @@ export function ProductionReportsView({ workspace, currentUserId, tasks, clients
         editorFilter: canSeeTeam ? selectedEditor : 'Meus vídeos',
         searchFilter: search.trim(),
         total: report.total,
+        shortCount: report.shortCount,
         clientCount: report.clientCount,
         editorCount: report.editorCount,
-        byClient: report.byClient.map((group) => ({ name: group.clientName, count: group.count })),
+        byClient: report.byClient.map((group) => ({ name: group.clientName, count: group.count, shortCount: group.shortCount })),
         rows: report.rows.map((row) => ({ title: row.title, client: row.clientName, editor: row.editorName,
-          completedAt: formatCompletedDate(row.completedAt), archived: row.archived })),
+          completedAt: formatCompletedDate(row.completedAt), archived: row.archived, short: row.contentType === 'short' })),
       });
       if (!result.cancelled) setExportSuccess('Relatório de produção exportado em PDF.');
     } catch (error) {
@@ -187,14 +189,14 @@ export function ProductionReportsView({ workspace, currentUserId, tasks, clients
       {periodKind === 'custom' ? <p className={`production-report-range-note${range ? '' : ' error'}`} role={range ? 'status' : 'alert'}>{range ? 'As datas inicial e final estão incluídas no relatório.' : 'Informe datas válidas, com o início anterior ou igual ao fim.'}</p> : null}
 
       <section className="production-report-summary" aria-label="Resumo dos vídeos concluídos">
-        <article><span><Video size={18} /></span><strong>{report.total}</strong><small>{report.total === 1 ? 'Vídeo concluído' : 'Vídeos concluídos'}</small></article>
+        <article><span><Video size={18} /></span><strong>{report.total}</strong><small>{report.shortCount ? `${formatContentCount(report.total - report.shortCount, 'video')} · ${formatContentCount(report.shortCount, 'short')}` : report.total === 1 ? 'Vídeo concluído' : 'Vídeos concluídos'}</small></article>
         <article><span><UsersRound size={18} /></span><strong>{report.clientCount}</strong><small>{report.clientCount === 1 ? 'Cliente atendido' : 'Clientes atendidos'}</small></article>
         <article><span><UsersRound size={18} /></span><strong>{report.editorCount}</strong><small>{report.editorCount === 1 ? 'Responsável atual' : 'Responsáveis atuais'}</small></article>
       </section>
 
       <section className="production-report-clients">
         <header><h3>Por cliente</h3><small>{periodLabel}</small></header>
-        {report.byClient.length ? <div className="production-report-client-grid">{report.byClient.map((group) => <article key={group.clientId ?? 'none'}><span className="report-client-avatar">{group.clientName.charAt(0).toUpperCase()}</span><strong>{group.clientName}</strong><em>{group.count} {group.count === 1 ? 'vídeo' : 'vídeos'}</em></article>)}</div> : <p className="production-report-empty">Nenhum vídeo concluído neste período.</p>}
+        {report.byClient.length ? <div className="production-report-client-grid">{report.byClient.map((group) => <article key={group.clientId ?? 'none'}><span className="report-client-avatar">{group.clientName.charAt(0).toUpperCase()}</span><strong>{group.clientName}</strong><em>{group.shortCount ? `${formatContentCount(group.count - group.shortCount, 'video')} · ${formatContentCount(group.shortCount, 'short')}` : formatContentCount(group.count, 'video')}</em></article>)}</div> : <p className="production-report-empty">Nenhum vídeo concluído neste período.</p>}
       </section>
 
       <section className="production-report-details">
@@ -208,7 +210,7 @@ export function ProductionReportsView({ workspace, currentUserId, tasks, clients
           <table><thead><tr><th>Vídeo</th><th>Cliente</th><th>Responsável</th><th>Concluído em</th></tr></thead><tbody>
             {report.rows.slice(0, visibleLimit).map((row) => {
               const task = taskById.get(row.taskId);
-              return <tr key={row.taskId}><td>{task ? <button type="button" onClick={() => onOpenTask(task)}>{row.title}</button> : row.title}{row.archived ? <span className="report-archived" title="Arquivado"><Archive size={12} />Arquivado</span> : null}</td><td>{row.clientName}</td><td>{row.editorName}</td><td>{formatCompletedDate(row.completedAt)}</td></tr>;
+              return <tr key={row.taskId}><td>{task ? <button type="button" onClick={() => onOpenTask(task)}>{row.title}</button> : row.title}{row.contentType === 'short' ? <span className="card-format-short report-format-short">Short</span> : null}{row.archived ? <span className="report-archived" title="Arquivado"><Archive size={12} />Arquivado</span> : null}</td><td>{row.clientName}</td><td>{row.editorName}</td><td>{formatCompletedDate(row.completedAt)}</td></tr>;
             })}
           </tbody></table>
           {!report.rows.length ? <p className="production-report-empty">Nenhum vídeo corresponde aos filtros.</p> : null}

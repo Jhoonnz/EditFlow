@@ -32,9 +32,11 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Users,
+  Video,
   WalletCards,
   Wifi,
   WifiOff,
@@ -48,6 +50,7 @@ import { useAppDialog } from '../../components/AppDialog';
 import { deliveryLabel, isVisibleDeadline, taskDeadlineDistance } from '../../lib/taskStatus';
 import { calculateDueDate, calendarDayOffset } from '../../lib/taskTemplate';
 import { matchesTaskFilter, normalizeTaskUrl, taskDraftChanges, type QuickTaskFilter } from '../../lib/kanban';
+import { contentTypeLabel, isShortBillable } from '../../lib/contentType';
 import { ChatPanel, type ChatOpenRequest } from '../chat/ChatPanel';
 import { FinanceView } from '../finance/FinanceView';
 import { ProductionReportsView } from '../reports/ProductionReportsView';
@@ -67,6 +70,7 @@ import type {
   TaskDraft,
   TaskLink,
   TaskLinkCategory,
+  TaskContentType,
   TaskPriority,
   WorkspaceSummary,
   WorkspaceMember,
@@ -97,6 +101,7 @@ const emptyDraft: TaskDraft = {
   title: '',
   description: '',
   priority: 'normal',
+  content_type: 'video',
   due_at: '',
   client_id: '',
   assignee_id: '',
@@ -1600,7 +1605,7 @@ function ProductionList({
                 >
                   <button type="button" className="production-list-main" onClick={() => onOpenTask(task)}>
                     <span className="production-list-client-avatar">{client?.youtube_thumbnail_url ? <img src={client.youtube_thumbnail_url} alt="" /> : (client?.name ?? task.title).slice(0,1).toUpperCase()}</span>
-                    <span className="production-list-copy"><strong>{task.title}</strong><small>{client?.name ?? 'Sem cliente'}</small></span>
+                    <span className="production-list-copy"><strong>{task.title}</strong><small>{client?.name ?? 'Sem cliente'}{task.content_type === 'short' ? ' · Short' : ''}</small></span>
                     <span className={`production-list-priority ${task.priority}`}>{priorityLabel(task.priority)}</span>
                     <span className={`production-list-due ${countdown.state}`} title={deliveryLabel(task) ?? undefined}>{task.first_sent_at ? countdown.label : task.due_at ? formatCardDate(task.due_at) : countdown.label}</span>
                   </button>
@@ -1845,6 +1850,7 @@ function TaskCard({
         <span className="task-card-surface">
           <span className="task-card-top">
             <span className="task-card-date">{task.due_at ? formatCardDate(task.due_at) : 'SEM PRAZO'}</span>
+            {task.content_type === 'short' ? <span className="card-format-short"><Smartphone size={11} />Short</span> : null}
           </span>
           <span className="task-card-title-block">
             <strong title={task.title}>{task.title}</strong>
@@ -2246,6 +2252,7 @@ function TaskEditor({
   const [showTemplatePanel, setShowTemplatePanel] = useState(false);
   const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const [templateUndo, setTemplateUndo] = useState<{ draft: TaskDraft; linkLabel: string } | null>(null);
+  const [unbilledShortClientId, setUnbilledShortClientId] = useState<string | null>(null);
   const [showCustomDueDate, setShowCustomDueDate] = useState(mode === 'edit' && Boolean(initialDraft.due_at));
   const templateRequestRef = useRef(0);
   const [activities, setActivities] = useState<TaskActivity[]>([]);
@@ -2479,6 +2486,31 @@ function TaskEditor({
     setShowCustomDueDate(false);
   };
 
+  // Owners are warned when a short would not generate an earning for the chosen client.
+  useEffect(() => {
+    if (!supabase || workspace.role !== 'owner' || draft.content_type !== 'short' || !draft.client_id) {
+      setUnbilledShortClientId(null);
+      return;
+    }
+    let cancelled = false;
+    const clientId = draft.client_id;
+    void supabase
+      .from('client_billing_settings')
+      .select('pricing_model, bundle_short_count, short_amount')
+      .eq('client_id', clientId)
+      .maybeSingle()
+      .then(({ data, error: billingError }) => {
+        if (cancelled || billingError) return;
+        const setting = data ? {
+          pricing_model: data.pricing_model as 'per_video' | 'bundle',
+          bundle_short_count: Number(data.bundle_short_count ?? 0),
+          short_amount: data.short_amount === null || data.short_amount === undefined ? null : Number(data.short_amount),
+        } : null;
+        setUnbilledShortClientId(setting && !isShortBillable(setting) ? clientId : null);
+      });
+    return () => { cancelled = true; };
+  }, [draft.client_id, draft.content_type, workspace.role]);
+
   const saveTask = async (event: FormEvent) => {
     event.preventDefault();
     if (!supabase || !draft.title.trim()) {
@@ -2529,6 +2561,7 @@ function TaskEditor({
           task_revision_round: payload.revision_round,
           download_label: normalizedUrl ? linkLabel.trim() || 'Arquivos para download' : null,
           download_url: normalizedUrl || null,
+          task_content_type: draft.content_type,
         })
       : await supabase.from('tasks').update(taskDraftChanges(initialDraft, draft, canManagePlanning)).eq('id', task!.id).eq('updated_at', task!.updated_at).select('id').maybeSingle();
 
@@ -2654,6 +2687,12 @@ function TaskEditor({
               <div><small>TRABALHO INICIADO</small><strong>{formatActivityDate(task.started_at)}</strong><em>por {members.find((member) => member.user_id === task.started_by)?.display_name ?? 'um membro'}</em></div>
             </div>
           ) : null}
+          <div className="task-format-field">
+            <span className="editor-field-label">Formato</span>
+            <div className="task-format-switch" role="group" aria-label="Formato da entrega">
+              {(['video', 'short'] as TaskContentType[]).map((type) => <button type="button" key={type} className={draft.content_type === type ? 'active' : ''} aria-pressed={draft.content_type === type} disabled={!canManagePlanning} onClick={() => setDraft({ ...draft, content_type: type })}>{type === 'short' ? <Smartphone size={14} /> : <Video size={14} />}{contentTypeLabel(type)}</button>)}
+            </div>
+          </div>
           <label><span>Título</span><input maxLength={180} value={draft.title} disabled={!canManagePlanning} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder="Ex.: Vídeo da campanha de inverno" autoFocus /></label>
           <label><span>Descrição</span><textarea value={draft.description} disabled={!canManagePlanning} onChange={(event) => setDraft({ ...draft, description: event.target.value })} placeholder="Briefing rápido, formato e observações..." rows={4} /></label>
 
@@ -2680,6 +2719,7 @@ function TaskEditor({
             </div>
           </label>
 
+          {unbilledShortClientId && unbilledShortClientId === draft.client_id && draft.content_type === 'short' ? <div className="task-format-warning" role="status"><AlertTriangle size={14} /><span>Este cliente não tem valor de short configurado, então este short não vai gerar ganho. Configure em Gestão › Clientes.</span></div> : null}
           {templateNotice && draft.client_id ? <div className="task-template-notice"><Sparkles size={14} /><span>{templateNotice}</span>{templateUndo ? <button type="button" onClick={undoTemplateApplication}>Desfazer</button> : null}</div> : null}
 
           {showTemplatePanel && templateDraft && draft.client_id ? (
@@ -2818,6 +2858,7 @@ function taskToDraft(task: Task): TaskDraft {
     title: task.title,
     description: task.description,
     priority: task.priority,
+    content_type: task.content_type ?? 'video',
     due_at: task.due_at ? task.due_at.slice(0, 10) : '',
     client_id: task.client_id ?? '',
     assignee_id: task.assignee_id ?? '',

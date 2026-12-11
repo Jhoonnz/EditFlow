@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { matchesTaskFilter, normalizeTaskUrl, taskDraftChanges } from './kanban';
 import type { Task, TaskDraft } from '../features/workspace/types';
 
-const draft: TaskDraft = { title: 'Vídeo', description: 'Briefing', priority: 'normal', due_at: '', client_id: '', assignee_id: '', revision_round: 1, blocked_reason: '' };
+const draft: TaskDraft = { title: 'Vídeo', description: 'Briefing', priority: 'normal', content_type: 'video', due_at: '', client_id: '', assignee_id: '', revision_round: 1, blocked_reason: '' };
 
 describe('Kanban helpers', () => {
   it('normaliza HTTP e endereços sem protocolo sem prefixos duplicados', () => {
