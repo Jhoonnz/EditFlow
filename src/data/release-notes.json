@@ -1,5 +1,31 @@
 [
   {
+    "version": "0.1.65",
+    "date": "2026-12-14",
+    "title": "Exclusão de tarefas com ganho",
+    "summary": "Exclua qualquer tarefa, mesmo entregue ou arquivada. O ganho relacionado sai automaticamente da aba Ganhos.",
+    "sections": [
+      {
+        "kind": "improved",
+        "title": "Excluir tarefas",
+        "items": [
+          "Tarefas entregues ou arquivadas por engano agora podem ser excluídas por proprietários e administradores.",
+          "O ganho e o custo de edição da tarefa são excluídos junto, mesmo que o ganho já tenha sido recebido, e os ganhos são recalculados.",
+          "Antes de excluir, um aviso explica que o ganho relacionado também será removido."
+        ]
+      },
+      {
+        "kind": "improved",
+        "title": "Pacotes e pagamentos em lote",
+        "items": [
+          "Em um pacote pendente, as outras entregas voltam a contar para o próximo pacote.",
+          "Em um pacote já recebido, o valor permanece enquanto houver outra entrega nele.",
+          "O total de um pagamento em lote diminui conforme o ganho excluído."
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.1.64",
     "date": "2026-12-11",
     "title": "Shorts com valor próprio",

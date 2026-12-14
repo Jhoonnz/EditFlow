@@ -2643,7 +2643,9 @@ function TaskEditor({
     if (!supabase || !task || deleting) return;
     const confirmed = await appDialog.confirm({
       title: `Excluir “${task.title}”?`,
-      description: 'A tarefa, seus links, comentários e histórico serão removidos permanentemente.',
+      description: task.completed_at
+        ? 'A tarefa, seus links, comentários e histórico serão removidos permanentemente. O ganho relacionado a ela também será excluído, mesmo que já tenha sido recebido, e os ganhos serão recalculados.'
+        : 'A tarefa, seus links, comentários e histórico serão removidos permanentemente. Se houver um ganho relacionado a ela, ele também será excluído e os ganhos serão recalculados.',
       confirmLabel: 'Excluir tarefa',
       tone: 'danger',
     });

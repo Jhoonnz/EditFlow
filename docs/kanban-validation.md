@@ -74,3 +74,13 @@ O que muda no banco:
 Ao corrigir um pacote antigo (ex.: 8 vídeos → 4 vídeos + 4 shorts): o lançamento pendente do pacote atual é desfeito ao salvar o cliente e volta assim que as tarefas que eram shorts forem marcadas como Short.
 
 Testes: 6 cenários novos com PostgreSQL em memória cobrem short sem valor, short avulso, pacote com shorts, correção de pacote pendente, bloqueio com ganho recebido, permissões, criação e duplicação.
+
+## Exclusão de tarefas com ganho (0.1.65)
+
+Executar `supabase/migrations/033_delete_financial_tasks.sql` no SQL Editor (depende da 032). A liberação acontece no banco, então vale também para a 0.1.64 já instalada; a versão nova só melhora o aviso antes de excluir.
+
+- Ganho pendente: é desfeito. Se era um pacote, as outras entregas voltam a contar para o próximo pacote.
+- Ganho recebido de uma única entrega: é removido, e o pagamento em lote é reduzido (ou removido, se ficar vazio).
+- Pacote recebido: o valor permanece enquanto houver outra entrega nele, e é removido com a última.
+- O custo do editor sai junto com a tarefa. Excluir um quadro inteiro continua preservando o histórico financeiro.
+- Proprietários e administradores podem excluir; editores, não.

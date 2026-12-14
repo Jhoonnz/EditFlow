@@ -53,7 +53,7 @@ beforeAll(async () => {
     create publication supabase_realtime;
   `);
   const directory = resolve('supabase/migrations');
-  for (const name of readdirSync(directory).filter((name) => /^\d{3}.*\.sql$/.test(name) && Number(name.slice(0, 3)) <= 32 && !name.startsWith('030_')).sort()) {
+  for (const name of readdirSync(directory).filter((name) => /^\d{3}.*\.sql$/.test(name) && Number(name.slice(0, 3)) <= 33 && !name.startsWith('030_')).sort()) {
     // gen_random_uuid is built into PostgreSQL; optional pgcrypto binaries are
     // not shipped by this in-memory test engine. No application SQL is removed.
     const sql = readFileSync(resolve(directory, name), 'utf8').replace('create extension if not exists pgcrypto;', '');
@@ -194,11 +194,17 @@ describe('Kanban database integration', () => {
     expect((await task(row.id)).archived_at).toBeNull();
     expect(await count('earnings')).toBe(1);
   });
-  it('bloqueia exclusão com histórico financeiro', async () => {
-    const row = await move(await createTask(), final);
-    await expect(db.query('delete from public.tasks where id=$1', [row.id])).rejects.toThrow(/histórico financeiro/);
+  it('excluir uma tarefa finalizada ou arquivada remove ganho e custo pendentes', async () => {
+    const kept = await move(await createTask('Fica'), final);
+    const removed = await move(await createTask('Sai'), final);
+    await db.query('select public.archive_completed_tasks($1)', [board]);
+    await db.query('delete from public.tasks where id=$1', [removed.id]);
+    expect((await db.query('select description from public.earnings where workspace_id=$1', [workspace])).rows).toEqual([{ description: 'Fica' }]);
+    expect(await count('earning_events')).toBe(1);
     expect(await count('editor_cost_entries')).toBe(1);
+    await db.query('select public.sync_client_earnings($1)', [client]);
     expect(await count('earnings')).toBe(1);
+    expect((await task(kept.id)).completed_at).not.toBeNull();
   });
   it('duplica sem datas, conclusão, bloqueio ou lançamentos e copia links opcionalmente', async () => {
     const row = await move(await createTask(), final);
@@ -378,5 +384,91 @@ describe('Shorts e pacotes com shorts', () => {
     const copy = (await db.query<{ row: Task }>('select to_jsonb(public.duplicate_task($1,false)) as row', [created])).rows[0].row;
     expect(copy.content_type).toBe('short');
     await expect(db.query("update public.tasks set content_type='reel' where id=$1", [row.id])).rejects.toThrow(/content_type_check/);
+  });
+});
+
+describe('Exclusão de tarefas com ganho', () => {
+  const remove = (row: Task) => db.query('delete from public.tasks where id=$1', [row.id]);
+  async function earnings() {
+    return (await db.query<{ id: string; description: string; item_count: number; amount_usd: string; status: string }>('select id,description,item_count,amount_usd::text,status from public.earnings where workspace_id=$1 order by description', [workspace])).rows;
+  }
+  async function payments() {
+    return (await db.query('select entry_count,item_count,gross_amount::text,estimated_net_amount::text,received_amount_brl::text from public.earning_payments where workspace_id=$1', [workspace])).rows;
+  }
+  async function receiveAll(brl = 0) {
+    const ids = (await earnings()).map((row) => row.id);
+    await db.query("select public.register_earning_payment_batch($1,$2,$3,'none',0,0,0,$4,current_date,current_date,now())", [workspace, client, ids, brl]);
+  }
+  async function bundle(videos: number) {
+    await db.query("update public.client_billing_settings set pricing_model='bundle',amount_usd=400,bundle_size=$2 where client_id=$1", [client, videos]);
+  }
+
+  it('reduz o pagamento em lote e o remove junto com a última entrega', async () => {
+    const a = await move(await createTask('A'), final);
+    const b = await move(await createTask('B'), final);
+    await receiveAll();
+    await remove(a);
+    expect(await earnings()).toMatchObject([{ description: 'B', status: 'received' }]);
+    expect(await payments()).toEqual([{ entry_count: 1, item_count: 1, gross_amount: '100.00', estimated_net_amount: '100.00', received_amount_brl: '100.00' }]);
+    // Also covers a received task that was moved back before being deleted.
+    await remove(await move(b, middle));
+    expect(await earnings()).toEqual([]);
+    expect(await payments()).toEqual([]);
+    expect(await count('earning_events')).toBe(0);
+  });
+
+  it('mantém proporcional o valor em reais de um lote em dólar', async () => {
+    await db.query("update public.client_billing_settings set currency='USD' where client_id=$1", [client]);
+    const a = await move(await createTask('A'), final);
+    await move(await createTask('B'), final);
+    await receiveAll(1000);
+    await remove(a);
+    expect(await payments()).toMatchObject([{ entry_count: 1, gross_amount: '100.00', received_amount_brl: '500.00' }]);
+  });
+
+  it('pacote pendente é desfeito e fecha de novo com a próxima entrega', async () => {
+    await bundle(2);
+    const a = await move(await createTask('A'), final);
+    await move(await createTask('B'), final);
+    expect(await count('earnings')).toBe(1);
+    await remove(a);
+    expect(await count('earnings')).toBe(0);
+    expect(await count('earning_events')).toBe(1);
+    await move(await createTask('C'), final);
+    expect(await earnings()).toMatchObject([{ item_count: 2, status: 'pending' }]);
+  });
+
+  it('pacote recebido mantém o valor enquanto houver outra entrega', async () => {
+    await bundle(2);
+    const a = await move(await createTask('A'), final);
+    const b = await move(await createTask('B'), final);
+    await receiveAll();
+    await remove(a);
+    expect(await earnings()).toMatchObject([{ item_count: 1, amount_usd: '400.00', status: 'received' }]);
+    expect(await payments()).toMatchObject([{ entry_count: 1, item_count: 1, gross_amount: '400.00' }]);
+    await remove(b);
+    expect(await earnings()).toEqual([]);
+    expect(await payments()).toEqual([]);
+  });
+
+  it('administrador pode excluir, editor não; excluir o quadro preserva o histórico', async () => {
+    const a = await move(await createTask('A'), final);
+    await move(await createTask('B'), final);
+    await receiveAll();
+    await signIn(editor);
+    await remove(a);
+    await signIn(owner);
+    expect(await earnings()).toHaveLength(2);
+    await db.exec('reset role');
+    await db.query("update public.workspace_members set role='admin' where workspace_id=$1 and user_id=$2", [workspace, editor]);
+    await signIn(editor);
+    await remove(a);
+    await signIn(owner);
+    expect(await earnings()).toMatchObject([{ description: 'B' }]);
+    await db.exec('reset role');
+    await db.query('delete from public.boards where id=$1', [board]);
+    expect(await earnings()).toMatchObject([{ description: 'B', status: 'received' }]);
+    await db.query('delete from public.workspaces where id=$1', [workspace]);
+    expect(await earnings()).toEqual([]);
   });
 });
